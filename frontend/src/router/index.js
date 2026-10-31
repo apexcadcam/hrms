@@ -63,6 +63,12 @@ const routes = [
 		component: () => import("@/views/Profile.vue"),
 	},
 	{
+		// Apex: a company HR page inside the app (components/ApexLinks.vue).
+		path: "/apex",
+		name: "ApexPage",
+		component: () => import("@/views/ApexPage.vue"),
+	},
+	{
 		path: "/notifications",
 		name: "Notifications",
 		component: () => import("@/views/Notifications.vue"),
