@@ -11,6 +11,10 @@ def get_context(context):
 	context.csrf_token = csrf_token
 	context.boot = get_boot()
 	context.site_name = frappe.local.site
+	# Apex: the user's ERPNext theme, applied before the app draws (index.html).
+	context.desk_theme = (
+		frappe.db.get_value("User", frappe.session.user, "desk_theme") if frappe.session.user != "Guest" else None
+	) or "Light"
 	return context
 
 
