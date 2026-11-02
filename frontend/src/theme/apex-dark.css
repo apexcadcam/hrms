@@ -1,0 +1,44 @@
+/* Apex: the app in the user's ERPNext desk theme (User.desk_theme, see
+   src/theme/apexTheme.js). The screens use plain Tailwind colours (bg-white,
+   text-gray-800, ...); under html.apex-dark those become their dark
+   counterparts, and Ionic gets its dark background, toolbar and tab bar. */
+html.apex-dark {
+	color-scheme: dark;
+	--ion-background-color: #171717;
+	--ion-background-color-rgb: 23, 23, 23;
+	--ion-text-color: #f1f5f9;
+	--ion-text-color-rgb: 241, 245, 249;
+	--ion-toolbar-background: #1f1f1f;
+	--ion-toolbar-color: #f1f5f9;
+	--ion-tab-bar-background: #1f1f1f;
+	--ion-tab-bar-color: #a3a3a3;
+	--ion-tab-bar-color-selected: #f5f5f5;
+	--ion-item-background: #232323;
+	--ion-border-color: #383838;
+	--ion-card-background: #232323;
+}
+html.apex-dark body,
+html.apex-dark ion-content { background: #171717; color: #f1f5f9; }
+html.apex-dark ion-content { --background: #171717; }
+html.apex-dark ion-header, html.apex-dark ion-toolbar { --background: #1f1f1f; }
+html.apex-dark *, html.apex-dark ::before, html.apex-dark ::after { border-color: #383838; }
+
+html.apex-dark .bg-white { background-color: #232323 !important; }
+html.apex-dark .bg-gray-50 { background-color: #1b1b1b !important; }
+html.apex-dark .bg-gray-100 { background-color: #2a2a2a !important; }
+html.apex-dark .bg-gray-200 { background-color: #333 !important; }
+html.apex-dark .bg-gray-300 { background-color: #3d3d3d !important; }
+html.apex-dark .hover\:bg-gray-100:hover, html.apex-dark .hover\:bg-gray-50:hover { background-color: #2f2f2f !important; }
+
+html.apex-dark .text-gray-900, html.apex-dark .text-gray-800, html.apex-dark .text-black { color: #f1f5f9 !important; }
+html.apex-dark .text-gray-700 { color: #e5e5e5 !important; }
+html.apex-dark .text-gray-600 { color: #c4c4c4 !important; }
+html.apex-dark .text-gray-500, html.apex-dark .text-gray-400 { color: #a3a3a3 !important; }
+
+html.apex-dark .border-gray-100, html.apex-dark .border-gray-200, html.apex-dark .border-gray-300 { border-color: #383838 !important; }
+html.apex-dark .divide-gray-100 > * + *, html.apex-dark .divide-gray-200 > * + * { border-color: #383838 !important; }
+
+html.apex-dark input, html.apex-dark textarea, html.apex-dark select {
+	background-color: #2a2a2a; color: #f1f5f9; border-color: #383838;
+}
+html.apex-dark input::placeholder, html.apex-dark textarea::placeholder { color: #8a8a8a; }

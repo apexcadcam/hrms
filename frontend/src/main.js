@@ -32,6 +32,8 @@ import "@ionic/vue/css/core.css"
 import "./theme/variables.css"
 
 import "./main.css"
+import "./theme/apex-dark.css"
+import { applyDeskTheme } from "./theme/apexTheme"
 
 const app = createApp(App)
 const socket = initSocket()
@@ -50,6 +52,10 @@ app.use(IonicVue, getIonicConfig())
 
 if (session?.isLoggedIn && !employeeResource?.data) {
 	employeeResource.reload()
+}
+
+if (session?.isLoggedIn) {
+	applyDeskTheme()
 }
 
 app.provide("$session", session)
