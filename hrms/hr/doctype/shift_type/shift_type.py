@@ -123,14 +123,18 @@ class ShiftType(Document):
 			if len(logs) > 1000 or frappe.flags.test_bg_job:
 				job_id = "process_auto_attendance_" + self.name
 				job = frappe.enqueue(self._process, logs=logs, timeout=1200, job_id=job_id, deduplicate=True)
-				return f"Attendance marking has been queued. It may take a few minutes. You can monitor the job status {get_link_to_form('RQ Job',job.id,label='here')}"
+				return _(
+					"Attendance marking has been queued. It may take a few minutes. You can monitor the job status {0}"
+				).format(get_link_to_form("RQ Job", job.id, label=_("here")))
 			else:
 				try:
 					self._process(logs)
-					return "Attendance has been marked as per employee check-ins."
+					return _("Attendance has been marked as per employee check-ins.")
 				except Exception as e:
 					error_log = frappe.log_error(e)
-					return f"An error occured during marking attendance. Refer the full error log {get_link_to_form('Error Log',error_log.name,label='here')}"
+					return _(
+						"An error occurred during marking attendance. Refer the full error log {0}"
+					).format(get_link_to_form("Error Log", error_log.name, label=_("here")))
 		else:
 			self._process(logs)
 
@@ -475,11 +479,9 @@ def update_last_sync_of_checkin():
 def get_actual_shift_end(shift, current_datetime):
 	time_within_shift = datetime.combine(current_datetime.date(), get_time(shift.start_time))
 	shift_details = get_shift_details(shift.name, time_within_shift)
-	actual_shift_start = shift_details["actual_start"]
 	actual_shift_end = shift_details["actual_end"]
 
-	if (actual_shift_start.date() < actual_shift_end.date()) or (current_datetime < actual_shift_start):
-		# shift start and end are on different days
+	if current_datetime < actual_shift_end:
 		actual_shift_end = add_days(actual_shift_end, -1)
 	return actual_shift_end
 

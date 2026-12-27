@@ -15,6 +15,7 @@ from frappe.utils import (
 	add_months,
 	comma_and,
 	cstr,
+	date_diff,
 	flt,
 	format_datetime,
 	formatdate,
@@ -38,6 +39,7 @@ from erpnext.setup.doctype.employee.employee import InactiveEmployeeStatusError
 from hrms.hr.doctype.leave_policy_assignment.leave_policy_assignment import (
 	calculate_pro_rated_leaves,
 )
+from hrms.overrides.employee_master import SELF_SERVICE_ROLES
 
 DateTimeLikeObject = str | datetime.date | datetime.datetime
 
@@ -169,11 +171,13 @@ def get_employee_field_property(employee: str, fieldname: str):
 		return
 
 	doc = frappe.get_doc("Employee", employee, check_permission=True)
+	doc.apply_fieldlevel_read_permissions()
 	value = doc.get(fieldname)
+	masked = fieldname in (doc.flags.masked_fieldnames or ())
 
-	if field.fieldtype == "Date":
+	if field.fieldtype == "Date" and not masked:
 		value = formatdate(value)
-	elif field.fieldtype == "Datetime":
+	elif field.fieldtype == "Datetime" and not masked:
 		value = format_datetime(value)
 
 	return {
@@ -196,6 +200,16 @@ def validate_dates(doc, from_date, to_date, restrict_future_dates=True):
 		frappe.throw(_("From date can not be less than employee's joining date"))
 	elif relieving_date and getdate(to_date) > getdate(relieving_date):
 		frappe.throw(_("To date can not greater than employee's relieving date"))
+
+
+def validate_date_range_length(from_date, to_date, max_days=366):
+	if date_diff(to_date, from_date) + 1 > max_days:
+		frappe.throw(
+			_("The period from {0} to {1} cannot be longer than {2} days.").format(
+				formatdate(from_date), formatdate(to_date), max_days
+			),
+			title=_("Date Range Too Long"),
+		)
 
 
 def validate_overlap(doc, from_date, to_date, company=None):
@@ -278,6 +292,15 @@ def validate_tax_declaration(declarations):
 def get_total_exemption_amount(declarations):
 	exemptions = frappe._dict()
 	for d in declarations:
+		if sub_category := frappe.db.get_value(
+			"Employee Tax Exemption Sub Category",
+			d.exemption_sub_category,
+			["exemption_category", "max_amount"],
+			as_dict=True,
+		):
+			d.exemption_category = sub_category.exemption_category
+			d.max_amount = sub_category.max_amount
+
 		exemptions.setdefault(d.exemption_category, frappe._dict())
 		category_max_amount = exemptions.get(d.exemption_category).max_amount
 		if not category_max_amount:
@@ -304,6 +327,12 @@ def get_total_exemption_amount(declarations):
 
 @frappe.whitelist()
 def get_leave_period(from_date: str | datetime.date, to_date: str | datetime.date, company: str):
+	if not (
+		frappe.has_permission("Leave Period", "read") or frappe.has_permission("Leave Application", "read")
+	):
+		frappe.throw(_("Not permitted"), frappe.PermissionError)
+	frappe.has_permission("Company", "select", doc=company, throw=True)
+
 	LeavePeriod = frappe.qb.DocType("Leave Period")
 	leave_period = (
 		frappe.qb.from_(LeavePeriod)
@@ -415,27 +444,19 @@ def calculate_upcoming_earned_leave(allocation, e_leave_type, date_of_joining):
 	return earned_leave
 
 
-def update_previous_leave_allocation(allocation, annual_allocation, e_leave_type, earned_leaves, today):
+def update_previous_leave_allocation(
+	allocation, annual_allocation, e_leave_type, earned_leaves, today, allocated_via="Scheduler"
+):
 	allocation = frappe.get_doc("Leave Allocation", allocation.name)
 	precision = allocation.precision("total_leaves_allocated")
 	annual_allocation = flt(annual_allocation, precision)
-	earned_leaves = flt(earned_leaves, precision)
-	new_leaves_to_allocate_without_cf = flt(
-		flt(allocation.get_existing_leave_count()) + earned_leaves,
-		precision,
-	)
-	if (
-		# annual allocation as per policy should not be exceeded except for yearly leaves
-		new_leaves_to_allocate_without_cf > annual_allocation
-		and e_leave_type.earned_leave_frequency != "Yearly"
-	):
-		frappe.throw(
-			_("Allocation was skipped due to exceeding annual allocation set in leave policy"),
-			OverAllocationError,
-		)
 
-	if e_leave_type.max_leaves_allowed:
-		leaves_quota = flt(e_leave_type.max_leaves_allowed - allocation.total_leaves_allocated, precision)
+	if earned_leaves > 0 and e_leave_type.earned_leave_frequency != "Yearly":
+		leaves_left_in_annual_quota = max(annual_allocation - allocation.get_existing_leave_count(), 0)
+		earned_leaves = min(earned_leaves, leaves_left_in_annual_quota)
+
+	if earned_leaves > 0 and e_leave_type.max_leaves_allowed:
+		leaves_quota = e_leave_type.max_leaves_allowed - allocation.total_leaves_allocated
 		if leaves_quota <= 0:
 			frappe.throw(
 				_(
@@ -447,18 +468,28 @@ def update_previous_leave_allocation(allocation, annual_allocation, e_leave_type
 			if leaves_quota < earned_leaves:
 				earned_leaves = leaves_quota
 
-	allocation.db_set(
-		"total_leaves_allocated",
-		earned_leaves + allocation.total_leaves_allocated,
-		update_modified=False,
-	)
-	create_additional_leave_ledger_entry(allocation, earned_leaves, today)
+	if earned_leaves:
+		allocation.db_set(
+			"total_leaves_allocated",
+			earned_leaves + allocation.total_leaves_allocated,
+			update_modified=False,
+		)
+		create_additional_leave_ledger_entry(allocation, earned_leaves, today)
+
 	earned_leave_schedule = qb.DocType("Earned Leave Schedule")
-	qb.update(earned_leave_schedule).where(
-		(earned_leave_schedule.parent == allocation.name) & (earned_leave_schedule.allocation_date == today)
-	).set(earned_leave_schedule.is_allocated, 1).set(earned_leave_schedule.attempted, 1).set(
-		earned_leave_schedule.allocated_via, "Scheduler"
-	).set(earned_leave_schedule.number_of_leaves, earned_leaves).run()
+	(
+		qb.update(earned_leave_schedule)
+		.where(
+			(earned_leave_schedule.parent == allocation.name)
+			& (earned_leave_schedule.allocation_date == today)
+		)
+		.set(earned_leave_schedule.is_allocated, 1)
+		.set(earned_leave_schedule.attempted, 1)
+		.set(earned_leave_schedule.allocated_via, allocated_via)
+		.set(earned_leave_schedule.number_of_leaves, earned_leaves)
+		.set(earned_leave_schedule.failed, 0)
+		.set(earned_leave_schedule.failure_reason, "")
+	).run()
 
 
 def log_allocation_error(allocation_name, error):
@@ -805,6 +836,25 @@ def share_doc_with_approver(doc, user):
 			frappe.share.remove(doc.doctype, doc.name, doc_before_save.get(approver))
 
 
+def validate_own_employee(doc, employee_field):
+	if can_act_for_other_employees(doc.doctype):
+		return
+
+	employee = doc.get(employee_field)
+	if not employee or frappe.db.get_value("Employee", employee, "user_id") != frappe.session.user:
+		frappe.throw(
+			_("{0} must be your own Employee record").format(_(doc.meta.get_label(employee_field))),
+			frappe.PermissionError,
+		)
+
+
+def can_act_for_other_employees(doctype):
+	roles_with_write = {
+		perm.role for perm in frappe.get_meta(doctype).permissions if perm.write and not perm.permlevel
+	}
+	return bool((roles_with_write - SELF_SERVICE_ROLES) & set(frappe.get_roles()))
+
+
 def validate_active_employee(employee, method=None):
 	if isinstance(employee, dict | Document):
 		employee = employee.get("employee")
@@ -1078,3 +1128,30 @@ def get_half_year_periods(date, effective_from):
 	half_year_end = add_days(add_months(half_year_start, 6), -1)
 
 	return half_year_start, half_year_end
+
+
+def notify_hr(doc: Document, subject: str, message: str | None = None):
+	"""Tell the HR users who may read `doc` about it, in their notifications.
+
+	A Notification for a role reaches every user with the role, including HR users whose user
+	permissions keep them away from this employee, so the recipients are picked here.
+	"""
+	from frappe.desk.doctype.notification_log.notification_log import enqueue_create_notification
+	from frappe.utils.user import get_users_with_role
+
+	users = set(get_users_with_role("HR User")) | set(get_users_with_role("HR Manager"))
+	users = [user for user in users if frappe.has_permission(doc=doc, ptype="read", user=user)]
+	if not users:
+		return
+
+	enqueue_create_notification(
+		frappe.get_all("User", filters={"name": ["in", users]}, pluck="email"),
+		{
+			"type": "Alert",
+			"document_type": doc.doctype,
+			"document_name": doc.name,
+			"subject": subject,
+			"email_content": message,
+			"from_user": doc.owner,
+		},
+	)

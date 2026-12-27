@@ -16,6 +16,8 @@ from frappe.query_builder.functions import Coalesce, Count, Extract, Sum
 from frappe.utils import add_days, cint, cstr, formatdate, getdate
 from frappe.utils.nestedset import get_descendants_of
 
+from erpnext.accounts.utils import build_qb_match_conditions
+
 from hrms.utils import date_diff, get_date_range
 from hrms.utils.holiday_list import get_holiday_list_ranges_for_employees, get_holidays_in_ranges_map
 
@@ -341,13 +343,14 @@ def get_attendance_records(filters: Filters) -> list[dict]:
 			(Attendance.docstatus == 1)
 			& (Attendance.company.isin(filters.companies))
 			& (attendance_date_condition)
+			& Criterion.all(build_qb_match_conditions("Attendance"))
 		)
 	)
 
 	if filters.employee:
 		query = query.where(Attendance.employee == filters.employee)
 
-	if filters.department or filters.branch or filters.status:
+	if filters.department or filters.branch or filters.status or filters.employment_type:
 		query = query.join(Employee).on(Attendance.employee == Employee.name)
 		if filters.department and filters.department != "All Departments":
 			query = query.where(Employee.department == filters.department)
@@ -355,6 +358,8 @@ def get_attendance_records(filters: Filters) -> list[dict]:
 			query = query.where(Employee.branch == filters.branch)
 		if filters.status:
 			query = query.where(Employee.status == filters.status)
+		if filters.employment_type:
+			query = query.where(Employee.employment_type == filters.employment_type)
 
 	query = query.orderby(Attendance.employee, Attendance.attendance_date)
 
@@ -400,6 +405,8 @@ def get_employee_related_details(filters: Filters) -> tuple[dict, list]:
 		query = query.where(Employee.branch == filters.branch)
 	if filters.status:
 		query = query.where(Employee.status == filters.status)
+	if filters.employment_type:
+		query = query.where(Employee.employment_type == filters.employment_type)
 
 	group_by = filters.group_by
 	if group_by:

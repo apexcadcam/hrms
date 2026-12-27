@@ -1,6 +1,7 @@
 import frappe
 from frappe import _
 from frappe.model import get_permitted_fields
+from frappe.model.meta import get_parent_dt
 from frappe.model.workflow import get_workflow_name
 from frappe.query_builder import Order
 from frappe.utils import add_days, date_diff, getdate, strip_html
@@ -105,6 +106,7 @@ def get_hr_settings() -> dict:
 		allow_geolocation_tracking=settings.allow_geolocation_tracking,
 		prevent_self_leave_approval=settings.prevent_self_leave_approval,
 		enable_multi_currency_expense_claim=settings.enable_multi_currency_expense_claim,
+		emp_created_by=settings.emp_created_by,
 	)
 
 
@@ -140,6 +142,9 @@ def are_push_notifications_enabled() -> bool:
 # Attendance
 @frappe.whitelist()
 def get_attendance_calendar_events(from_date: str, to_date: str) -> dict[str, str]:
+	from hrms.hr.utils import validate_date_range_length
+
+	validate_date_range_length(from_date, to_date)
 	employee = get_current_employee()
 	holidays = get_holidays_for_calendar(employee, from_date, to_date)
 	attendance = get_attendance_for_calendar(employee, from_date, to_date)
@@ -271,7 +276,14 @@ def get_filters(
 				"Leave Application": "leave_approver",
 				"Expense Claim": "expense_approver",
 			}
-			filters.status = "Open" if doctype == "Leave Application" else "Draft"
+			# an approved or rejected request stays a draft until the approver submits it
+			draft_statuses = {
+				"Shift Request": ["Draft", "Approved", "Rejected"],
+				"Leave Application": ["Open", "Approved", "Rejected"],
+				# its approval is tracked in approval_status, a draft's status is always Draft
+				"Expense Claim": ["Draft"],
+			}
+			filters.status = ("in", draft_statuses[doctype])
 			if approver_id:
 				filters[approver_field_map[doctype]] = approver_id
 	else:
@@ -293,7 +305,6 @@ def get_shift_request_approvers(employee: str) -> str | list[str]:
 
 	department_approvers = []
 	if department:
-		frappe.has_permission("Department", "read", department, throw=True)
 		department_approvers = get_department_approvers(department, "shift_request_approver")
 		if not shift_request_approver:
 			shift_request_approver = frappe.db.get_value(
@@ -356,6 +367,7 @@ def get_leave_applications(
 		"employee_name",
 		"leave_type",
 		"status",
+		"docstatus",
 		"from_date",
 		"to_date",
 		"half_day",
@@ -416,11 +428,11 @@ def get_leave_balance_map() -> dict[str, dict[str, float]]:
 
 @frappe.whitelist()
 def get_holidays_for_employee(employee: str) -> list[dict]:
+	frappe.has_permission("Employee", "read", employee, throw=True)
+
 	holiday_list = get_holiday_list_for_employee(employee, raise_exception=False)
 	if not holiday_list:
 		return []
-
-	frappe.has_permission("Holiday List", "read", holiday_list, throw=True)
 
 	Holiday = frappe.qb.DocType("Holiday")
 	holidays = (
@@ -446,7 +458,6 @@ def get_leave_approval_details(employee: str) -> dict:
 	)
 
 	if not leave_approver and department:
-		frappe.has_permission("Department", "read", department, throw=True)
 		leave_approver = frappe.db.get_value(
 			"Department Approver",
 			{"parent": department, "parentfield": "leave_approvers", "idx": 1},
@@ -605,14 +616,13 @@ def get_expense_claim_summary() -> dict:
 
 @frappe.whitelist()
 def get_expense_type_description(expense_type: str) -> str:
+	frappe.has_permission("Expense Claim Type", "read", throw=True)
 	return frappe.db.get_value("Expense Claim Type", expense_type, "description")
 
 
 @frappe.whitelist()
 def get_expense_claim_types() -> list[dict]:
-	ClaimType = frappe.qb.DocType("Expense Claim Type")
-
-	return (frappe.qb.from_(ClaimType).select(ClaimType.name, ClaimType.description)).run(as_dict=True)
+	return frappe.get_list("Expense Claim Type", fields=["name", "description"])
 
 
 @frappe.whitelist()
@@ -625,7 +635,6 @@ def get_expense_approval_details(employee: str) -> dict:
 	)
 
 	if not expense_approver and department:
-		frappe.has_permission("Department", "read", department, throw=True)
 		expense_approver = frappe.db.get_value(
 			"Department Approver",
 			{"parent": department, "parentfield": "expense_approvers", "idx": 1},
@@ -712,7 +721,9 @@ def get_company_cost_center_and_expense_account(company: str) -> dict:
 # Form View APIs
 @frappe.whitelist()
 def get_doctype_fields(doctype: str) -> list[dict]:
-	fields = frappe.get_meta(doctype).fields
+	meta = frappe.get_meta(doctype)
+	frappe.has_permission(get_parent_dt(doctype) if meta.istable else doctype, "read", throw=True)
+	fields = meta.fields
 	return [
 		field
 		for field in fields
@@ -749,23 +760,23 @@ def upload_base64_file(
 
 	from frappe.handler import ALLOWED_MIMETYPES
 
+	frappe.has_permission(dt, "write", dn, throw=True)
+
 	decoded_content = base64.b64decode(content)
 	content_type = guess_type(filename)[0]
 	if content_type not in ALLOWED_MIMETYPES:
 		frappe.throw(_("You can only upload JPG, PNG, PDF, TXT or Microsoft documents."))
 
+	file_content = decoded_content
 	if content_type.startswith("image/jpeg"):
-		# transpose the image according to the orientation tag, and remove the orientation data
 		with Image.open(io.BytesIO(decoded_content)) as image:
-			transpose_img = ImageOps.exif_transpose(image)
-			# convert the image back to bytes
-			file_content = io.BytesIO()
-			transpose_img.save(file_content, format="JPEG")
-			file_content = file_content.getvalue()
-	else:
-		file_content = decoded_content
-
-	frappe.has_permission(dt, "write", dn, throw=True)
+			if image.width * image.height <= Image.MAX_IMAGE_PIXELS:
+				# transpose the image according to the orientation tag, and remove the orientation data
+				transpose_img = ImageOps.exif_transpose(image)
+				# convert the image back to bytes
+				file_content = io.BytesIO()
+				transpose_img.save(file_content, format="JPEG")
+				file_content = file_content.getvalue()
 
 	return frappe.get_doc(
 		{
@@ -813,6 +824,7 @@ def _download_pdf(doctype: str, docname: str) -> str:
 # Workflow
 @frappe.whitelist()
 def get_workflow(doctype: str) -> dict:
+	frappe.has_permission(doctype, "read", throw=True)
 	workflow = get_workflow_name(doctype)
 	if not workflow:
 		return frappe._dict()

@@ -5,7 +5,7 @@
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import cint, date_diff, flt, get_link_to_form, getdate
+from frappe.utils import cint, date_diff, flt, get_first_day, get_last_day, get_link_to_form, getdate
 
 import hrms
 from hrms.payroll.doctype.payroll_period.payroll_period import get_payroll_period
@@ -72,6 +72,7 @@ class SalaryStructureAssignment(Document):
 		employee: DF.Link
 		employee_benefits: DF.Table[EmployeeBenefitDetail]
 		employee_name: DF.Data | None
+		employee_promotion: DF.Link | None
 		from_date: DF.Date
 		grade: DF.Link | None
 		income_tax_slab: DF.Link | None
@@ -87,6 +88,7 @@ class SalaryStructureAssignment(Document):
 
 	def validate(self):
 		self.validate_dates()
+		self.validate_employee_promotion()
 		self.validate_company()
 		self.validate_income_tax_slab()
 		self.set_payroll_payable_account()
@@ -130,6 +132,42 @@ class SalaryStructureAssignment(Document):
 						self.from_date, relieving_date
 					)
 				)
+
+	def validate_employee_promotion(self):
+		if not self.employee_promotion:
+			return
+
+		# a re-save of the same link cannot add a second assignment, so only a new link takes the locks
+		new_link = self.is_new() or self.has_value_changed("employee_promotion")
+
+		# the row lock stops two assignments being saved for one promotion at the same time
+		promotion = frappe.db.get_value(
+			"Employee Promotion",
+			self.employee_promotion,
+			["employee", "docstatus"],
+			as_dict=True,
+			for_update=new_link,
+		)
+		if not promotion or promotion.docstatus != 1 or promotion.employee != self.employee:
+			frappe.throw(
+				_("Employee Promotion {0} must be submitted and for employee {1}").format(
+					get_link_to_form("Employee Promotion", self.employee_promotion), self.employee
+				),
+				title=_("Invalid Employee Promotion"),
+			)
+
+		if not new_link:
+			return
+
+		# a locking read sees rows committed after this transaction's snapshot
+		if existing := get_promotion_assignments(self.employee_promotion, exclude=self.name, for_update=True):
+			frappe.throw(
+				_("Employee Promotion {0} already has Salary Structure Assignment {1}").format(
+					get_link_to_form("Employee Promotion", self.employee_promotion),
+					get_link_to_form("Salary Structure Assignment", existing[0].name),
+				),
+				title=_("Salary Structure Assignment Exists"),
+			)
 
 	def validate_company(self):
 		salary_structure_company = frappe.db.get_value(
@@ -375,6 +413,7 @@ class SalaryStructureAssignment(Document):
 
 			row = frappe._dict(
 				condition=None,
+				condition_met=True,
 				formula=None,
 				precision=frappe.get_precision("Salary Detail", "amount"),
 			)
@@ -397,8 +436,6 @@ class SalaryStructureAssignment(Document):
 		return row
 
 	def _get_component_eval_context(self) -> frappe._dict:
-		from hrms.payroll.doctype.payroll_entry.payroll_entry import get_start_end_dates
-
 		data = get_component_eval_context(self.employee, self.as_dict())
 
 		# The SSA has no salary slip, so formulas referencing slip period fields (e.g.
@@ -406,7 +443,7 @@ class SalaryStructureAssignment(Document):
 		# from_date -- with no LWP/absence so proration-based formulas yield full-cycle
 		# values (payment_days == total_working_days, ratio 1).
 		frequency = frappe.get_cached_value("Salary Structure", self.salary_structure, "payroll_frequency")
-		dates = get_start_end_dates(frequency, self.from_date, self.company)
+		dates = self._get_full_cycle_dates(frequency)
 		period_days = date_diff(dates.end_date, dates.start_date) + 1
 		data.start_date = dates.start_date
 		data.end_date = dates.end_date
@@ -418,21 +455,44 @@ class SalaryStructureAssignment(Document):
 		data.unmarked_days = 0
 		return data
 
+	def _get_full_cycle_dates(self, frequency: str) -> frappe._dict:
+		from hrms.payroll.doctype.payroll_entry.payroll_entry import get_start_end_dates
+
+		if frequency not in ("Monthly", "Bimonthly", ""):
+			return get_start_end_dates(frequency, self.from_date)
+
+		# get_start_end_dates needs a fiscal year covering from_date for month-based
+		# frequencies, which long-running assignments may predate. Use calendar months.
+		from_date = getdate(self.from_date)
+		start_date, end_date = get_first_day(from_date), get_last_day(from_date)
+		if frequency == "Bimonthly":
+			if from_date.day <= 15:
+				end_date = start_date.replace(day=15)
+			else:
+				start_date = start_date.replace(day=16)
+
+		return frappe._dict(start_date=start_date, end_date=end_date)
+
 	def _evaluate_component_table(self, rows, data: frappe._dict) -> list:
 		"""Evaluate one component table against the shared ``data`` (mutating it
 		with each component's full-cycle amount). Returns fresh ``frappe._dict``
 		rows (cache-safe copies). Raises a clear error on a bad formula/condition.
-		Rows whose condition is falsey are skipped (not added to the slip)."""
+		Rows whose condition is falsey in this full-cycle context are still returned
+		with a zero default_amount: the condition may depend on period fields
+		(e.g. leave_without_pay > 0) that only the salary slip knows, so the slip
+		re-evaluates it."""
 		evaluated_components = []
 		for struct_row in rows:
 			condition = sanitize_expression(struct_row.condition)
 			formula = sanitize_expression(struct_row.formula)
 			amount = flt(struct_row.amount)
+			condition_met = True
 
 			try:
 				if condition and not _safe_eval(condition, COMPONENT_EVAL_GLOBALS.copy(), data):
-					continue
-				if struct_row.amount_based_on_formula and formula:
+					condition_met = False
+					default_amount = 0
+				elif struct_row.amount_based_on_formula and formula:
 					default_amount = flt(
 						_safe_eval(formula, COMPONENT_EVAL_GLOBALS.copy(), data),
 						struct_row.precision("amount"),
@@ -462,11 +522,13 @@ class SalaryStructureAssignment(Document):
 				)
 				raise
 
-			data[struct_row.abbr] = default_amount
+			if condition_met:
+				data[struct_row.abbr] = default_amount
 
 			evaluated_component_row = frappe._dict(
 				default_amount=default_amount,
 				amount=amount,
+				condition_met=condition_met,
 				condition=condition,
 				formula=formula,
 				precision=struct_row.precision("amount"),
@@ -509,10 +571,31 @@ def get_assigned_salary_structure(employee, on_date):
 	return result[0][0] if result else None
 
 
+def get_promotion_assignments(
+	promotion: str, exclude: str | None = None, for_update: bool = False
+) -> list[frappe._dict]:
+	filters = {"employee_promotion": promotion, "docstatus": ("<", 2)}
+	if exclude:
+		filters["name"] = ("!=", exclude)
+
+	return frappe.db.get_values(
+		"Salary Structure Assignment",
+		filters,
+		["name", "docstatus"],
+		as_dict=True,
+		for_update=for_update,
+	)
+
+
 @frappe.whitelist()
 def get_employee_currency(employee: str) -> str:
 	frappe.has_permission("Employee", "read", employee, throw=True)
-	employee_currency = frappe.db.get_value("Salary Structure Assignment", {"employee": employee}, "currency")
+	employee_currency = frappe.db.get_value(
+		"Salary Structure Assignment",
+		{"employee": employee, "docstatus": 1},
+		"currency",
+		order_by="from_date desc",
+	)
 	if not employee_currency:
 		frappe.throw(
 			_("There is no Salary Structure assigned to {0}. First assign a Salary Structure.").format(

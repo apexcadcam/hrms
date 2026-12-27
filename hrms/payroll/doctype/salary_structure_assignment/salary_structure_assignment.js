@@ -2,6 +2,10 @@
 // For license information, please see license.txt
 
 frappe.ui.form.on("Salary Structure Assignment", {
+	after_save: refresh_employee_promotion,
+	on_submit: refresh_employee_promotion,
+	after_cancel: refresh_employee_promotion,
+
 	setup: function (frm) {
 		frm.set_query("employee", function () {
 			return {
@@ -79,6 +83,7 @@ frappe.ui.form.on("Salary Structure Assignment", {
 					);
 				}
 				frappe.set_route("query-report", "Employee CTC Break-up", {
+					company: frm.doc.company,
 					employee: frm.doc.employee,
 					salary_structure_assignment: frm.doc.name,
 				});
@@ -132,31 +137,21 @@ frappe.ui.form.on("Salary Structure Assignment", {
 	},
 
 	preview_salary_slip: function (frm) {
-		frappe.db.get_value(
-			"Salary Structure",
-			frm.doc.salary_structure,
-			"salary_slip_based_on_timesheet",
-			(r) => {
-				const print_format = r.salary_slip_based_on_timesheet
-					? "Salary Slip based on Timesheet"
-					: "Salary Slip Standard";
-				frappe.call({
-					method: "hrms.payroll.doctype.salary_structure.salary_structure.make_salary_slip",
-					args: {
-						source_name: frm.doc.salary_structure,
-						employee: frm.doc.employee,
-						posting_date: frm.doc.from_date,
-						as_print: 1,
-						print_format: print_format,
-						for_preview: 1,
-					},
-					callback: function (r) {
-						const new_window = window.open();
-						new_window.document.write(r.message);
-					},
-				});
+		frappe.call({
+			method: "hrms.payroll.doctype.salary_structure.salary_structure.make_salary_slip",
+			args: {
+				source_name: frm.doc.salary_structure,
+				employee: frm.doc.employee,
+				posting_date: frm.doc.from_date,
+				as_print: 1,
+				print_format: "Salary Slip Classic",
+				for_preview: 1,
 			},
-		);
+			callback: function (r) {
+				const new_window = window.open();
+				new_window.document.write(r.message);
+			},
+		});
 	},
 
 	set_payroll_cost_centers: function (frm) {
@@ -205,3 +200,10 @@ let calculate_max_benefit_amount = (doc) => {
 	doc.max_benefits = max_benefits;
 	refresh_field("max_benefits");
 };
+
+// the promotion shows this assignment, so drop its cached copy and reload it on the next visit
+function refresh_employee_promotion(frm) {
+	if (frm.doc.employee_promotion) {
+		frappe.model.remove_from_locals("Employee Promotion", frm.doc.employee_promotion);
+	}
+}

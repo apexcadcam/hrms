@@ -3,6 +3,7 @@
  "creation": "2013-08-02 13:45:23",
  "doctype": "DocType",
  "document_type": "Other",
+ "documentation": "https://docs.frappe.io/hr/hr-settings",
  "editable_grid": 1,
  "engine": "InnoDB",
  "field_order": [
@@ -12,6 +13,7 @@
   "standard_working_hours",
   "column_break_lrow",
   "retirement_age",
+  "show_org_chart_to_all_employees",
   "reminders_section",
   "column_break_11",
   "send_work_anniversary_reminders",
@@ -64,8 +66,9 @@
  "fields": [
   {
    "fieldname": "retirement_age",
-   "fieldtype": "Data",
-   "label": "Retirement Age (In Years)"
+   "fieldtype": "Int",
+   "label": "Retirement Age (In Years)",
+   "non_negative": 1
   },
   {
    "default": "Naming Series",
@@ -80,13 +83,13 @@
    "fieldtype": "Column Break"
   },
   {
-   "default": "1",
+   "default": "0",
    "fieldname": "expense_approver_mandatory_in_expense_claim",
    "fieldtype": "Check",
    "label": "Expense Approver Mandatory In Expense Claim"
   },
   {
-   "default": "1",
+   "default": "0",
    "fieldname": "leave_approver_mandatory_in_leave_application",
    "fieldtype": "Check",
    "label": "Leave Approver Mandatory In Leave Application"
@@ -136,7 +139,8 @@
   {
    "fieldname": "standard_working_hours",
    "fieldtype": "Float",
-   "label": "Standard Working Hours"
+   "label": "Standard Working Hours",
+   "non_negative": 1
   },
   {
    "default": "00:15:00",
@@ -382,13 +386,21 @@
    "fieldname": "employee_exit_settings_section",
    "fieldtype": "Section Break",
    "label": "Employee Exit Settings"
+  },
+  {
+   "default": "1",
+   "description": "When unchecked, only users who can read all employees, such as HR, see the chart",
+   "fieldname": "show_org_chart_to_all_employees",
+   "fieldtype": "Check",
+   "label": "Show Organizational Chart to All Employees"
   }
  ],
- "icon": "fa fa-cog",
+ "icon": "settings",
  "idx": 1,
  "issingle": 1,
+ "link_display_mode": "Search",
  "links": [],
- "modified": "2026-09-03 11:00:00.000000",
+ "modified": "2026-12-11 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "HR",
  "name": "HR Settings",

@@ -74,6 +74,20 @@ def get_first_day_for_prev_month():
 	return prev_month_first
 
 
+def get_non_holiday_date(employee: str, for_date=None):
+	"""Return the most recent date on or before `for_date` that is a working day for
+	the employee. Tests that mark attendance/leave for "today" use this so they do not
+	fail when the suite happens to run on a weekend or holiday."""
+	from frappe.utils import add_days
+
+	from erpnext.setup.doctype.employee.employee import is_holiday
+
+	date = getdate(for_date)
+	while is_holiday(employee=employee, date=date):
+		date = add_days(date, -1)
+	return date
+
+
 def add_date_to_holiday_list(date: str, holiday_list: str, is_half_day: bool = 0) -> None:
 	if frappe.db.exists("Holiday", {"parent": holiday_list, "holiday_date": date}):
 		return
@@ -91,6 +105,7 @@ def create_company(
 	is_group: 0 | 1 = 0,
 	parent_company: str | None = None,
 	abbr: str | None = None,
+	country: str = "India",
 ):
 	if frappe.db.exists("Company", name):
 		return frappe.get_doc("Company", name)
@@ -101,11 +116,19 @@ def create_company(
 			"company_name": name,
 			"abbr": abbr,
 			"default_currency": "INR",
-			"country": "India",
+			"country": country,
 			"is_group": is_group,
 			"parent_company": parent_company,
 		}
 	).insert()
+
+
+def create_shared_company(name: str = "_Test Company", **kwargs) -> str:
+	"""Create a company that outlives the per-test rollback, since building its chart of accounts takes seconds."""
+	if not frappe.db.exists("Company", name):
+		create_company(name, **kwargs)
+		frappe.db.commit()  # nosemgrep
+	return name
 
 
 def create_department(name: str, company: str = "_Test Company") -> str:
